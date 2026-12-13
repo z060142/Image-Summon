@@ -32,7 +32,7 @@ async function guard(btn, fn) {
   try { return await fn(); } catch (e) { toast(e.message || String(e), true); } finally { if (btn) btn.disabled = false; }
 }
 
-const MODE_LABEL = { codex: 'Codex CLI 轉發', openrouter: 'OpenRouter', custom: '自訂 API' };
+const MODE_LABEL = { codex: 'Codex CLI 轉發', agy: 'Antigravity CLI 轉發', openrouter: 'OpenRouter', custom: '自訂 API' };
 const RES_PRESETS = ['512', '1K', '2K', '4K'];
 const AR_PRESETS = ['1:1', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '16:9', '9:16', '21:9', '9:21', 'auto'];
 const Q_PRESETS = ['auto', 'low', 'medium', 'high'];
@@ -75,9 +75,40 @@ function renderMode() {
   $$('.mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === S.mode));
   $$('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === S.mode));
   if (S.mode === 'codex') checkCodex();
+  if (S.mode === 'agy') checkAgy();
   if (S.mode === 'openrouter') { renderOrAccount(); if (!models.length) loadModels(false); }
   renderCaps();
 }
+
+// ---------------- Antigravity ----------------
+async function checkAgy() {
+  $('#agy-status').textContent = '檢查中…';
+  try {
+    const st = await api('agy:status');
+    $('#agy-status').innerHTML = '';
+    if (!st.found) {
+      $('#agy-status').append(h('span', { class: 'chip err' }, '找不到 agy'), '  請安裝 Antigravity CLI，或在下方指定 agy 執行檔路徑。');
+      return;
+    }
+    $('#agy-status').append(
+      h('span', { class: 'chip ' + (st.ok ? 'ok' : 'warn') }, st.ok ? '可使用' : '尚未登入或無法連線'),
+      h('div', { class: 'url small' }, st.path),
+      st.detail ? h('div', { class: 'url small muted' }, st.detail.split('\n').slice(0, 8).join('\n')) : null);
+  } catch (e) { $('#agy-status').textContent = e.message; }
+}
+$('#agy-check').onclick = checkAgy;
+$('#agy-browse').onclick = () => guard(null, async () => {
+  const p = await api('dialog:pickFile', [{ name: 'agy', extensions: ['exe', 'cmd'] }]);
+  if (p) $('#agy-path').value = p;
+});
+$('#agy-save').onclick = (e) => guard(e.target, async () => {
+  S = await api('settings:save', { agy: {
+    path: $('#agy-path').value.trim(), model: $('#agy-model').value.trim(),
+    timeoutSec: Math.max(30, Number($('#agy-timeout').value) || 600), extraArgs: $('#agy-extra').value.trim(),
+    sandbox: $('#agy-sandbox').checked,
+  } });
+  toast('Antigravity 設定已儲存'); checkAgy(); renderCaps();
+});
 
 // ---------------- Codex ----------------
 async function checkCodex() {
@@ -311,6 +342,8 @@ async function renderCaps() {
   row('供應商 / 模型', `${c.provider} · ${c.model}`);
   if (c.mode === 'codex') {
     row('參數', 'prompt、input_images（參考圖）、n、output_path。尺寸與比例由 Codex 決定，可在提示詞中描述。');
+  } else if (c.mode === 'agy') {
+    row('參數', 'prompt、input_images（參考圖，實驗性）、n、background、output_path。尺寸與比例由 Antigravity 決定，可在提示詞中描述。');
   } else {
     row('resolution', c.resolutions, c.defaults.resolution);
     row('aspect_ratio', c.aspectRatios, c.defaults.aspect_ratio);
@@ -349,6 +382,7 @@ $('#test-run').onclick = (e) => guard(e.target, async () => {
 // ---------------- integrations ----------------
 async function loadInfo() {
   info = await api('app:info');
+  if (info.iconUrl) $('#brand-icon').src = info.iconUrl;
   $('#version').textContent = 'v' + info.version + (info.packaged ? '' : ' · dev');
   $('#mcp-url').textContent = info.url;
   $('#cc-cmd').textContent = info.claudeCodeCommand;
@@ -616,7 +650,8 @@ async function loadJobs() {
       ? j.images.map((img, i) => h('img', { src: j.thumbs[i] || '', title: img.path, onclick: () => api('shell:openPath', img.path) }))
       : [h('div', { class: 'ph' }, j.status === 'running' || j.status === 'queued' ? h('span', { class: 'spin' }, '⟳') : '—')];
     const p = j.params || {};
-    const meta = [STATUS[j.status] + (j.status === 'running' ? ` · ${j.progress}` : ''), `${MODE_LABEL[j.mode] || j.mode} · ${j.model}`,
+    const meta = [STATUS[j.status] + (j.status === 'running' || j.status === 'queued' ? ` · ${j.progress}` : ''),
+      `${MODE_LABEL[j.mode] || j.mode} · ${j.model}${j.requested_service ? '（agent 指定）' : ''}`,
       [p.resolution, p.aspect_ratio, p.quality].filter(Boolean).join(' / '), j.client, new Date(j.createdAt).toLocaleString(),
       j.finishedAt ? `${Math.round((j.finishedAt - j.createdAt) / 1000)}s` : '', j.cost_usd !== undefined ? `$${j.cost_usd.toFixed(4)}` : '']
       .filter(Boolean).join(' · ');
@@ -652,6 +687,7 @@ function renderGeneral() {
   $('#g-auto').checked = g.autoStart;
   $('#g-auto').disabled = !info.packaged;
   $('#g-incprev').checked = g.includePreview;
+  $('#g-override').value = g.serviceOverride === 'deny' ? 'deny' : 'allow';
 }
 $('#g-out-browse').onclick = () => guard(null, async () => { const p = await api('dialog:pickDir'); if (p) $('#g-out').value = p; });
 $('#g-save').onclick = (e) => guard(e.target, async () => {
@@ -659,6 +695,7 @@ $('#g-save').onclick = (e) => guard(e.target, async () => {
   S = await api('settings:save', { general: {
     outputDir: $('#g-out').value.trim(), port: Number($('#g-port').value), maxConcurrent: Math.max(1, Number($('#g-conc').value) || 1),
     previewMaxEdge: Math.max(256, Number($('#g-prev').value) || 1024), autoStart: $('#g-auto').checked, includePreview: $('#g-incprev').checked,
+    serviceOverride: $('#g-override').value,
   } });
   await loadInfo();
   toast(S.general.port !== oldPort ? '已儲存；連接埠已變更，請重新註冊 Claude Code / Desktop' : '已儲存');
@@ -673,6 +710,11 @@ $('#g-save').onclick = (e) => guard(e.target, async () => {
     $('#codex-model').value = S.codex.model;
     $('#codex-timeout').value = S.codex.timeoutSec;
     $('#codex-extra').value = S.codex.extraArgs;
+    $('#agy-path').value = S.agy.path;
+    $('#agy-model').value = S.agy.model;
+    $('#agy-timeout').value = S.agy.timeoutSec;
+    $('#agy-extra').value = S.agy.extraArgs;
+    $('#agy-sandbox').checked = !!S.agy.sandbox;
     renderCustom();
     renderGeneral();
     renderMode();

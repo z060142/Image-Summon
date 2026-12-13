@@ -1,9 +1,9 @@
-import { Settings } from './config';
+import { Mode, Settings } from './config';
 import { findModel } from './providers/openrouter';
 
 /** What the currently selected generator can do — drives the MCP tool schema agents see. */
 export interface Capabilities {
-  mode: Settings['mode'];
+  mode: Mode;
   modeLabel: string;
   provider: string;
   model: string;
@@ -20,8 +20,9 @@ export interface Capabilities {
   defaults: { resolution?: string; aspect_ratio?: string; quality?: string };
 }
 
-export const MODE_LABEL: Record<Settings['mode'], string> = {
+export const MODE_LABEL: Record<Mode, string> = {
   codex: 'Codex CLI 轉發',
+  agy: 'Antigravity CLI 轉發',
   openrouter: 'OpenRouter',
   custom: '自訂 API',
 };
@@ -30,14 +31,27 @@ function pick(def: string | undefined, allowed: string[]): string | undefined {
   return def && allowed.includes(def) ? def : undefined;
 }
 
-export function getCapabilities(s: Settings, hasKey: { openrouter: boolean; custom: boolean }): Capabilities {
+export type KeyState = { openrouter: boolean; custom: boolean };
+
+/** Capabilities of the user's default generator (the one selected in settings). */
+export function getCapabilities(s: Settings, hasKey: KeyState): Capabilities {
+  return getCapabilitiesFor(s.mode, s, hasKey);
+}
+
+/** Model ids an agent may pick for one request in each mode (empty = only the configured default). */
+export function modelSelectable(mode: Mode): boolean {
+  return mode === 'openrouter';
+}
+
+/** Capabilities of any generator mode, optionally for another model than the saved default (OpenRouter only). */
+export function getCapabilitiesFor(mode: Mode, s: Settings, hasKey: KeyState, modelOverride?: string): Capabilities {
   const base: Capabilities = {
-    mode: s.mode, modeLabel: MODE_LABEL[s.mode], provider: '', model: '', ready: true,
+    mode, modeLabel: MODE_LABEL[mode], provider: '', model: '', ready: true,
     resolutions: [], aspectRatios: [], qualities: [], backgrounds: [], outputFormats: [],
     maxN: 1, maxInputImages: 0, seed: false, defaults: {},
   };
 
-  if (s.mode === 'codex') {
+  if (mode === 'codex') {
     return {
       ...base, provider: 'Codex CLI (gpt-image)', model: s.codex.model || 'codex default', maxN: 4, maxInputImages: 10,
       // the built-in image_gen tool supports native transparency (real alpha PNG)
@@ -45,8 +59,18 @@ export function getCapabilities(s: Settings, hasKey: { openrouter: boolean; cust
     };
   }
 
-  if (s.mode === 'openrouter') {
-    const m = findModel(s.openrouter.model);
+  if (mode === 'agy') {
+    return {
+      ...base, provider: 'Antigravity CLI (built-in image generator)', model: s.agy.model ? `agent ${s.agy.model}` : 'agy default',
+      // one generated file per image tool call; reference images are handed over as files in the workspace
+      maxN: 4, maxInputImages: 4,
+      backgrounds: ['auto', 'transparent', 'opaque'],
+    };
+  }
+
+  if (mode === 'openrouter') {
+    const modelId = modelOverride || s.openrouter.model;
+    const m = findModel(modelId);
     const sp = m?.supported_parameters ?? {};
     const en = (k: string) => (sp[k]?.type === 'enum' ? (sp[k].values ?? []) : []);
     const resolutions = en('resolution');
@@ -55,7 +79,7 @@ export function getCapabilities(s: Settings, hasKey: { openrouter: boolean; cust
     const caps: Capabilities = {
       ...base,
       provider: 'OpenRouter',
-      model: s.openrouter.model,
+      model: modelId,
       resolutions,
       aspectRatios,
       qualities,
@@ -71,7 +95,7 @@ export function getCapabilities(s: Settings, hasKey: { openrouter: boolean; cust
       },
     };
     if (!hasKey.openrouter) { caps.ready = false; caps.notReadyReason = 'OpenRouter 尚未登入'; }
-    else if (!m) { caps.ready = false; caps.notReadyReason = `模型清單中找不到 ${s.openrouter.model}，請在設定頁重新整理模型`; }
+    else if (!m) { caps.ready = false; caps.notReadyReason = `模型清單中找不到 ${modelId}，請在設定頁重新整理模型`; }
     return caps;
   }
 
@@ -140,8 +164,8 @@ export function generateToolSchema(c: Capabilities) {
   if (c.backgrounds.length) {
     props.background = {
       type: 'string', enum: c.backgrounds,
-      description: c.mode === 'codex'
-        ? 'Background handling. "transparent" = native transparent PNG (real alpha) from Codex; describe only the isolated subject, no backdrop.'
+      description: c.mode === 'codex' || c.mode === 'agy'
+        ? `Background handling. "transparent" = native transparent PNG (real alpha) from ${c.mode === 'codex' ? 'Codex' : 'Antigravity'}; describe only the isolated subject, no backdrop.`
         : 'Background handling. "transparent" requires png or webp output.',
     };
   }
@@ -166,6 +190,7 @@ export const JOB_OUTPUT_SCHEMA = {
     status: { type: 'string', enum: ['queued', 'running', 'done', 'error', 'cancelled'] },
     mode: { type: 'string' },
     model: { type: 'string' },
+    requested_service: { type: 'boolean', description: 'True when an agent chose this generator for the request (with the user\'s permission)' },
     images: {
       type: 'array',
       items: {
@@ -204,6 +229,12 @@ export function describeSpec(c: Capabilities, serverUrl: string): string {
     lines.push(`- background: ${c.backgrounds.join(' | ')} — "transparent" uses Codex's native transparency (real alpha PNG, no chroma key). Describe only the isolated subject.`);
     lines.push(`- n: 1..${c.maxN}`);
     lines.push(`- input_images: up to ${c.maxInputImages}`);
+  } else if (c.mode === 'agy') {
+    lines.push('', 'Antigravity mode runs `agy -p` (Google Antigravity CLI, headless) and lets its built-in image generation tool draw the picture. The image model is chosen by Antigravity and size/aspect are not parameters — describe the desired framing in the prompt (e.g. "wide 16:9 banner").');
+    lines.push('', '## Parameters the generate_image tool accepts now');
+    lines.push(`- background: ${c.backgrounds.join(' | ')} — "transparent" asks for a real alpha PNG; describe only the isolated subject. Check the result for warnings.`);
+    lines.push(`- n: 1..${c.maxN}`);
+    lines.push(`- input_images: up to ${c.maxInputImages} (handed to the agent as files; experimental)`);
   } else {
     lines.push('', '## Parameters the generate_image tool accepts now');
     lines.push(`- resolution: ${c.resolutions.length ? c.resolutions.join(' | ') : '(not supported by this model)'}${c.defaults.resolution ? ` (default ${c.defaults.resolution})` : ''}`);
@@ -216,5 +247,6 @@ export function describeSpec(c: Capabilities, serverUrl: string): string {
     if (c.seed) lines.push('- seed: integer');
   }
   lines.push('', 'The tool schema changes when the user switches generator in the tray settings; a notifications/tools/list_changed is sent. Results are saved as files and returned with a preview.');
+  lines.push('', 'Other generators can be listed with list_image_generators and used for a single request with generate_image_with_service (only when the user told you to or agreed when asked; the default never changes).');
   return lines.join('\n');
 }

@@ -2,9 +2,9 @@ import { CallToolResult, fromJsonSchema, McpServer, ResourceTemplate, ServerCont
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { settings } from './config';
+import { MODES, settings } from './config';
 import { makePreview } from './images';
-import { currentCapabilities, Job, jobs, publicJob } from './jobs';
+import { currentCapabilities, Job, jobs, listGenerators, publicJob, ServiceTarget } from './jobs';
 import { skills } from './skills';
 import { Capabilities, describeSpec, generateToolSchema, JOB_OUTPUT_SCHEMA, MODE_LABEL } from './spec';
 
@@ -32,6 +32,42 @@ const GET_JOB_SCHEMA = {
     wait_seconds: { type: 'integer', minimum: 0, maximum: 300, description: 'Block up to this many seconds for completion (default 30).' },
   },
   required: ['job_id'],
+  additionalProperties: false,
+} as const;
+
+const LIST_GENERATORS_SCHEMA = {
+  type: 'object',
+  properties: {
+    service: {
+      type: 'string', enum: MODES,
+      description: 'Only this service. For "openrouter" every model is returned with its accepted parameters.',
+    },
+  },
+  additionalProperties: false,
+} as const;
+
+/**
+ * Static, permissive schema: values are checked server-side against the chosen service/model
+ * (see list_image_generators), because the default generator's enums don't apply to other services.
+ */
+const GENERATE_WITH_SERVICE_SCHEMA = {
+  type: 'object',
+  properties: {
+    service: { type: 'string', enum: MODES, description: 'Generator to use for this request only (see list_image_generators).' },
+    model: { type: 'string', description: 'Model id for this request (only where list_image_generators says model_selectable). Omit for the service\'s configured model.' },
+    prompt: { type: 'string', minLength: 1, description: 'Detailed description of the image (same guidance as generate_image).' },
+    input_images: { type: 'array', items: { type: 'string' }, description: 'Reference images: absolute local paths, http(s) URLs or data: URLs. Max per service/model in list_image_generators.' },
+    resolution: { type: 'string', description: 'One of the chosen model\'s resolutions.' },
+    aspect_ratio: { type: 'string', description: 'One of the chosen model\'s aspect ratios.' },
+    quality: { type: 'string', description: 'One of the chosen model\'s qualities.' },
+    background: { type: 'string', description: 'One of the chosen model\'s backgrounds (e.g. transparent).' },
+    output_format: { type: 'string', description: 'One of the chosen model\'s output formats.' },
+    n: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of images (capped at the model\'s max_n).' },
+    seed: { type: 'integer', description: 'Seed, where supported.' },
+    output_path: { type: 'string', description: 'Optional absolute file or directory path for a copy of the result.' },
+    async: { type: 'boolean', description: 'Return a job_id immediately, then call get_image_job.' },
+  },
+  required: ['service', 'prompt'],
   additionalProperties: false,
 } as const;
 
@@ -63,6 +99,9 @@ export function createMcpServer(ctx: McpContext): ImageSummonServer {
         'it saves files locally and returns their absolute paths plus a preview. The accepted parameters (resolution such as 1K/2K/4K, ' +
         'aspect_ratio, quality, n, input_images) depend on the generator the user selected — read the generate_image schema or call ' +
         `get_generator_info. Currently: ${MODE_LABEL[caps0.mode]} / ${caps0.model}. Pass output_path to drop a copy into the user's project. ` +
+        'list_image_generators shows every generator and model. generate_image_with_service uses another one for a single request, ' +
+        'but choosing a service is a permissioned action: use it only when the user told you to, or after asking the user in this ' +
+        'conversation and getting a yes. Otherwise use generate_image (the user\'s default, which never changes). ' +
         `This server also publishes skills (skills/list): read skill://${SERVER_NAME}/SKILL.md for a prompting and workflow guide.`,
     },
   );
@@ -76,29 +115,51 @@ export function createMcpServer(ctx: McpContext): ImageSummonServer {
       outputSchema: fromJsonSchema<Record<string, any>>(JOB_OUTPUT_SCHEMA as any),
       annotations: { title: 'Generate image', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
+    async (args: Record<string, any>, rctx): Promise<CallToolResult> => runGenerate(mcp, args, rctx),
+  );
+
+  mcp.registerTool(
+    'list_image_generators',
+    {
+      title: 'List image generators',
+      description: 'List every image generator Image Summon can use (codex, agy, openrouter, custom): which one is the user\'s default, ' +
+        'whether each is ready, its models and the parameters each accepts. Use before generate_image_with_service.',
+      inputSchema: fromJsonSchema<{ service?: string }>(LIST_GENERATORS_SCHEMA as any),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async (args): Promise<CallToolResult> => {
+      const list = listGenerators({ service: args.service, detail: args.service === 'openrouter' });
+      const lines = list.map((g) => {
+        const head = `- ${g.service}${g.is_default ? ' (default)' : ''}: ${g.label} · ${g.provider} · ${g.ready ? 'ready' : `not ready — ${g.not_ready_reason}`}`;
+        const models = g.model_selectable
+          ? `  models (${g.models.length}, selectable per request): ${g.models.slice(0, 40).map((m) => m.id + (m.is_default ? ' ★' : '')).join(', ')}${g.models.length > 40 ? ', …' : ''}`
+          : `  model: ${g.default_model} (set by the user)`;
+        return [head, models, g.note ? `  ${g.note}` : ''].filter(Boolean).join('\n');
+      });
+      const text = 'Image generators (★ = default model). generate_image always uses the default service; ' +
+        'generate_image_with_service uses another one for one request, only when the user told you to or agreed when you asked.\n' + lines.join('\n');
+      return { content: [{ type: 'text', text }], structuredContent: { generators: list } as any };
+    },
+  );
+
+  mcp.registerTool(
+    'generate_image_with_service',
+    {
+      title: 'Generate image with a chosen service',
+      description: 'Like generate_image, but with a generator/model chosen for this one request (see list_image_generators). ' +
+        'PERMISSION REQUIRED: using a service or model other than the user\'s default needs the user\'s permission, and Image Summon ' +
+        'does not ask for you. Call this only when (a) the user explicitly told you to use that service/model, or (b) you asked the ' +
+        'user in this conversation and they said yes. Never choose another service on your own initiative without asking first: ' +
+        'if you think another one would suit the job better, ask the user (say which service/model and why, and that it may use ' +
+        'that service\'s quota or cost money), and otherwise use generate_image. The permission covers that request only, not later ones ' +
+        'unless the user says so. It never changes the user\'s default; the request is refused if the user turned agent choices off.',
+      inputSchema: fromJsonSchema<Record<string, any>>(GENERATE_WITH_SERVICE_SCHEMA as any),
+      outputSchema: fromJsonSchema<Record<string, any>>(JOB_OUTPUT_SCHEMA as any),
+      annotations: { title: 'Generate image with a chosen service', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
     async (args: Record<string, any>, rctx): Promise<CallToolResult> => {
-      let job: Job;
-      try {
-        job = jobs.submit(args, clientNameOf(mcp, rctx));
-      } catch (e: any) {
-        return errorResult(e?.message ?? String(e));
-      }
-      if (args.async === true) {
-        return {
-          content: [{ type: 'text', text: `已開始生成（job_id: ${job.id}）。請呼叫 get_image_job 取得結果。` }],
-          structuredContent: publicJob(job) as any,
-        };
-      }
-      // Cancel generation if the client cancels the request.
-      const signal = rctx.mcpReq.signal;
-      const onAbort = () => jobs.cancel(job.id);
-      signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        await waitJob(job, Infinity, rctx);
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-      }
-      return jobResult(job);
+      const { service, model, ...rest } = args;
+      return runGenerate(mcp, rest, rctx, { service, model });
     },
   );
 
@@ -167,6 +228,32 @@ export function createMcpServer(ctx: McpContext): ImageSummonServer {
       generate.update({ description: generateDescription(caps), paramsSchema: fromJsonSchema(generateToolSchema(caps) as any) });
     },
   };
+}
+
+async function runGenerate(mcp: McpServer, args: Record<string, any>, rctx: ServerContext, target?: ServiceTarget): Promise<CallToolResult> {
+  let job: Job;
+  try {
+    job = jobs.submit(args, clientNameOf(mcp, rctx), target);
+  } catch (e: any) {
+    return errorResult(e?.message ?? String(e));
+  }
+  if (args.async === true) {
+    const text = `已開始生成（job_id: ${job.id}）。請呼叫 get_image_job 取得結果。`;
+    return {
+      content: [{ type: 'text', text }],
+      structuredContent: publicJob(job) as any,
+    };
+  }
+  // Cancel generation if the client cancels the request.
+  const signal = rctx.mcpReq.signal;
+  const onAbort = () => jobs.cancel(job.id);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    await waitJob(job, Infinity, rctx);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+  return jobResult(job);
 }
 
 async function waitJob(job: Job, ms: number, rctx: ServerContext) {

@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { decryptSecret, encryptSecret, maskSecret, Mode, secretStorageMode, settings } from './config';
+import { pathToFileURL } from 'node:url';
+import { decryptSecret, encryptSecret, maskSecret, Mode, MODES, secretStorageMode, settings } from './config';
 import { thumbnailDataUrl } from './images';
 import {
   claudeCodeCommand, claudeCodeStatus, claudeDesktopStatus, desktopEntry, installClaudeCode, installClaudeDesktop,
@@ -10,6 +11,7 @@ import {
 import { currentCapabilities, jobs, publicJob } from './jobs';
 import { SERVER_NAME } from './mcp';
 import { cancelOpenRouterLogin, installOAuthRoute, startOpenRouterLogin } from './oauth';
+import { agyStatus, detectAgy } from './providers/agy';
 import { codexStatus, detectCodex } from './providers/codex';
 import { cacheAge, getCachedModels, keyInfo, refreshModels } from './providers/openrouter';
 import { HttpHost } from './server';
@@ -74,7 +76,7 @@ async function boot() {
     if (s.general.autoStart !== prev.general.autoStart) applyAutoStart();
     if (s.mode !== prev.mode || s.openrouter.model !== prev.openrouter.model || JSON.stringify(s.custom) !== JSON.stringify(prev.custom)
       || JSON.stringify(s.openrouter.defaults) !== JSON.stringify(prev.openrouter.defaults) || s.openrouter.keyEnc !== prev.openrouter.keyEnc
-      || s.codex.model !== prev.codex.model) {
+      || s.codex.model !== prev.codex.model || s.agy.model !== prev.agy.model) {
       host.broadcastToolsChanged();
       skills.reload(host.mcpUrl); // refresh the built-in skill's generator reference
     } else if (s.general.port !== prev.general.port) {
@@ -140,7 +142,7 @@ function updateTray() {
     { label: '開啟輸出資料夾', click: () => { fs.mkdirSync(s.general.outputDir, { recursive: true }); shell.openPath(s.general.outputDir); } },
     {
       label: '生成方式',
-      submenu: (['codex', 'openrouter', 'custom'] as Mode[]).map((m) => ({
+      submenu: MODES.map((m: Mode) => ({
         label: MODE_LABEL[m], type: 'radio' as const, checked: s.mode === m, click: () => setMode(m),
       })),
     },
@@ -201,7 +203,7 @@ function devCapture(w: BrowserWindow, dir: string) {
     fs.mkdirSync(dir, { recursive: true });
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     await wait(2500);
-    for (const mode of ['codex', 'openrouter', 'custom']) {
+    for (const mode of MODES) {
       // render the panel locally without persisting the mode
       await w.webContents.executeJavaScript(`document.querySelector('.nav[data-page=gen]').click(); S.mode='${mode}'; renderMode();`);
       await wait(3000);
@@ -250,6 +252,9 @@ function registerIpc() {
     url: host.mcpUrl,
     serverError,
     packaged: app.isPackaged,
+    // assets/ ships as extraResources (outside app.asar: Windows toasts and the tray need real files), and
+    // electron-builder then leaves it out of the asar, so the renderer can't use a relative ../assets path.
+    iconUrl: pathToFileURL(asset('icon.png')).href,
     secretStorage: secretStorageMode(),
     claudeCodeCommand: claudeCodeCommand(host.mcpUrl),
     desktopJson: JSON.stringify({ mcpServers: { [SERVER_NAME]: desktopEntry(host.mcpUrl) } }, null, 2),
@@ -268,6 +273,9 @@ function registerIpc() {
       p.custom = { ...p.custom, keyEnc: encryptSecret(p.custom.apiKey.trim()) };
     }
     if (p.custom) delete p.custom.apiKey;
+    if (p.general?.serviceOverride !== undefined && !['allow', 'deny'].includes(p.general.serviceOverride)) {
+      throw new Error('不明的 agent 指定服務設定');
+    }
     if (p.general?.port !== undefined) {
       const port = Number(p.general.port);
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('連接埠必須介於 1024-65535');
@@ -295,6 +303,8 @@ function registerIpc() {
 
   h('codex:status', () => codexStatus());
   h('codex:detect', () => detectCodex());
+  h('agy:status', () => agyStatus());
+  h('agy:detect', () => detectAgy());
 
   h('integrations:status', async () => ({
     desktop: claudeDesktopStatus(host.mcpUrl),

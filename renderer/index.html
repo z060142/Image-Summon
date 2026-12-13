@@ -10,7 +10,7 @@
 <body>
   <aside class="side">
     <div class="brand">
-      <img src="../assets/icon.png" alt="" />
+      <img id="brand-icon" alt="" />
       <div>
         <div class="brand-name">Image Summon</div>
         <div class="brand-sub" id="version"></div>
@@ -31,7 +31,7 @@
     <section class="page active" id="page-gen">
       <header class="page-head">
         <h1>生成方式</h1>
-        <p class="muted">三選一：所有連線的 agent 都會使用這裡選定的方式。切換後會即時通知 agent 更新工具規格。</p>
+        <p class="muted">四選一：這裡選定的是預設，所有連線的 agent 都會使用它。切換後會即時通知 agent 更新工具規格。agent 若想改用其他方式，只會用於單次請求，而且要經過你允許（見「一般設定」）。</p>
       </header>
 
       <div class="modes" id="modes">
@@ -39,6 +39,11 @@
           <div class="mode-icon">⌘</div>
           <div class="mode-title">Codex CLI 轉發</div>
           <div class="mode-desc">把請求轉給本機 <code>codex exec</code>，使用 Codex 內建生圖，成果再回傳 agent</div>
+        </button>
+        <button class="mode" data-mode="agy">
+          <div class="mode-icon">▲</div>
+          <div class="mode-title">Antigravity CLI 轉發</div>
+          <div class="mode-desc">以無頭模式呼叫本機 <code>agy -p</code>，使用 Antigravity 內建生圖，成果再回傳 agent</div>
         </button>
         <button class="mode" data-mode="openrouter">
           <div class="mode-icon">◎</div>
@@ -70,6 +75,28 @@
             <label class="field span2">額外參數（選填）<input id="codex-extra" placeholder='例如 -c model_reasoning_effort="low"' /></label>
           </div>
           <div class="actions"><button class="btn primary" id="codex-save">儲存</button></div>
+        </div>
+      </div>
+
+      <!-- Antigravity -->
+      <div class="panel" data-panel="agy">
+        <div class="card">
+          <div class="card-head"><h2>Antigravity 狀態</h2><button class="btn ghost" id="agy-check">重新檢查</button></div>
+          <div id="agy-status" class="status-box">檢查中…</div>
+          <p class="hint">尚未登入時，請先在終端機執行一次 <code>agy</code> 並完成登入（無頭模式會沿用已登入的帳號）。生圖會消耗 Antigravity 額度；圖片模型由 Antigravity 決定，無法指定。</p>
+        </div>
+        <div class="card">
+          <h2>Antigravity 設定</h2>
+          <div class="grid2">
+            <label class="field span2">agy 執行檔路徑（留空自動偵測）
+              <div class="row"><input id="agy-path" placeholder="自動偵測" /><button class="btn ghost" id="agy-browse">瀏覽…</button></div>
+            </label>
+            <label class="field">Agent 模型（選填，--model）<input id="agy-model" placeholder="使用 agy 預設" /></label>
+            <label class="field">逾時（秒）<input id="agy-timeout" type="number" min="30" max="3600" /></label>
+            <label class="field span2">額外參數（選填）<input id="agy-extra" placeholder="例如 --effort low" /></label>
+            <label class="check span2"><input type="checkbox" id="agy-sandbox" /> 使用終端機沙箱（--sandbox）</label>
+          </div>
+          <div class="actions"><button class="btn primary" id="agy-save">儲存</button></div>
         </div>
       </div>
 
@@ -280,6 +307,17 @@
           <label class="check"><input type="checkbox" id="g-incprev" /> 回傳結果時附上預覽圖給 agent</label>
         </div>
         <p class="hint">變更連接埠後，需要重新註冊 Claude Code / Claude Desktop。</p>
+        <h2>agent 指定生成服務</h2>
+        <div class="grid2">
+          <label class="field">agent 指定其他服務時
+            <select id="g-override">
+              <option value="allow">允許（agent 需經你下令或先問過你）</option>
+              <option value="deny">一律拒絕</option>
+            </select>
+          </label>
+          <span></span>
+        </div>
+        <p class="hint">agent 可以用 <code>list_image_generators</code> 查看所有生成服務與模型，並用 <code>generate_image_with_service</code> 在單次請求中指定。工具說明會告訴 agent 這是需要權限的行為：只有你下令時才用，想主動改用要先在對話裡問你。Image Summon 不會跳出視窗詢問；這只影響那一次請求，預設仍由你在「生成方式」決定。</p>
         <div class="actions"><button class="btn primary" id="g-save">儲存</button></div>
       </div>
     </section>
