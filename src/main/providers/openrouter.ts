@@ -96,9 +96,10 @@ export class OpenRouterProvider implements Provider {
     const s = settings.get().openrouter;
     const key = decryptSecret(s.keyEnc);
     if (!key) throw new ProviderError('OpenRouter 尚未登入或設定金鑰，請從系統匣開啟設定頁');
-    const model = findModel(s.model);
-    const body = buildImagesBody(s.model, req, model?.supported_parameters);
-    req.onProgress(`OpenRouter · ${s.model} 生成中`);
+    const modelId = req.model || s.model;
+    const model = findModel(modelId);
+    const body = buildImagesBody(modelId, req, model?.supported_parameters);
+    req.onProgress(`OpenRouter · ${modelId} 生成中`);
     const res = await httpJson(`${OR_BASE}/images`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...ATTRIBUTION },
@@ -107,6 +108,6 @@ export class OpenRouterProvider implements Provider {
     }, req.signal);
     const images = await parseImagesResponse(res, req.signal);
     if (!images.length) throw new ProviderError('OpenRouter 沒有回傳圖片', undefined, JSON.stringify(res).slice(0, 1500));
-    return { images, model: s.model, costUsd: res?.usage?.cost };
+    return { images, model: modelId, costUsd: res?.usage?.cost };
   }
 }

@@ -1,12 +1,10 @@
-import { spawn, execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { settings } from '../config';
 import { pngAlphaStats } from '../png';
+import { killTree, listImagesSince, runQuick, spawnCli, splitArgs } from './cli';
 import { GenImage, GenRequest, GenResult, Provider, ProviderError, sniffMime } from './common';
-
-const IMG_RE = /\.(png|jpe?g|webp)$/i;
 
 export function codexHome(): string {
   return process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -31,54 +29,13 @@ export function detectCodex(): string | null {
   return candidates.find((c) => { try { return fs.statSync(c).isFile(); } catch { return false; } }) ?? null;
 }
 
-function spawnCodex(exe: string, args: string[], opts: { cwd?: string }) {
-  const isCmd = /\.(cmd|bat)$/i.test(exe);
-  if (isCmd) {
-    // .cmd shims require a shell; arguments here are paths/flags only (the prompt goes through stdin).
-    const quoted = [exe, ...args].map((a) => `"${a.replace(/"/g, '""')}"`).join(' ');
-    return spawn(quoted, { shell: true, cwd: opts.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  }
-  return spawn(exe, args, { cwd: opts.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-}
-
 export async function codexStatus(): Promise<{ found: boolean; path?: string; version?: string; login?: string; ok: boolean }> {
   const exe = detectCodex();
   if (!exe) return { found: false, ok: false };
-  const run = (args: string[]) => new Promise<string>((resolve) => {
-    const p = spawnCodex(exe, args, {});
-    let out = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (out += d));
-    p.stdin.end();
-    const t = setTimeout(() => killTree(p.pid), 15_000);
-    p.on('close', () => { clearTimeout(t); resolve(out.trim()); });
-    p.on('error', (e) => { clearTimeout(t); resolve(String(e)); });
-  });
+  const run = async (args: string[]) => (await runQuick(exe, args)).out;
   const version = await run(['--version']);
   const login = await run(['login', 'status']);
   return { found: true, path: exe, version, login, ok: /logged in/i.test(login) };
-}
-
-function killTree(pid?: number) {
-  if (!pid) return;
-  try { execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {}); } catch { /* ignore */ }
-}
-
-function listImagesSince(dir: string, since: number): string[] {
-  const out: string[] = [];
-  const walk = (d: string, depth: number) => {
-    let entries: fs.Dirent[] = [];
-    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
-      else if (e.isFile() && IMG_RE.test(e.name)) {
-        try { if (fs.statSync(p).mtimeMs >= since) out.push(p); } catch { /* ignore */ }
-      }
-    }
-  };
-  walk(dir, 0);
-  return out.sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);
 }
 
 export class CodexProvider implements Provider {
@@ -122,13 +79,13 @@ export class CodexProvider implements Provider {
     req.onProgress('Codex 啟動中');
 
     const { threadId, log, finalText } = await new Promise<{ threadId?: string; log: string; finalText: string }>((resolve, reject) => {
-      const child = spawnCodex(exe, args, { cwd: work });
+      const child = spawnCli(exe, args, { cwd: work });
       let threadId: string | undefined;
       let buf = '';
       let log = '';
       let finalText = '';
-      const timeout = setTimeout(() => { killTree(child.pid); reject(new ProviderError(`Codex 逾時（${cfg.timeoutSec}s）`)); }, cfg.timeoutSec * 1000);
-      const onAbort = () => { killTree(child.pid); reject(new ProviderError('已取消')); };
+      const timeout = setTimeout(() => { killTree(child); reject(new ProviderError(`Codex 逾時（${cfg.timeoutSec}s）`)); }, cfg.timeoutSec * 1000);
+      const onAbort = () => { killTree(child); reject(new ProviderError('已取消')); };
       req.signal.addEventListener('abort', onAbort, { once: true });
 
       child.stdout.setEncoding('utf8');
@@ -225,12 +182,4 @@ function checkTransparency(images: GenImage[]): string[] {
     }
   });
   return warnings;
-}
-
-function splitArgs(s: string): string[] {
-  const out: string[] = [];
-  const re = /"([^"]*)"|(\S+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s))) out.push(m[1] ?? m[2]);
-  return out;
 }

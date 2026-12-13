@@ -15,6 +15,8 @@ export interface GenRequest {
   outputFormat?: string;
   n: number;
   seed?: number;
+  /** One-request model override chosen by an agent and approved by the user; never changes the saved default. */
+  model?: string;
   signal: AbortSignal;
   onProgress: (message: string) => void;
 }

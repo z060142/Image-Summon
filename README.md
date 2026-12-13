@@ -6,19 +6,19 @@
 Claude Code ──(Streamable HTTP)──────────────┐
                                               ▼
 Claude Desktop ──stdio──▶ bridge.js ──HTTP──▶ Image Summon（系統匣，127.0.0.1:47821/mcp）
-                                              │  三選一
-                       ┌──────────────────────┼──────────────────────┐
-                       ▼                      ▼                      ▼
-                 a. Codex CLI           b. OpenRouter           c. 自訂 API
-              codex exec $imagegen   OAuth PKCE 取得金鑰     OpenAI Images / Gemini /
-              （雙向轉發）            /api/v1/images          OpenRouter 相容 / Chat
+                                              │  四選一（預設由使用者決定）
+         ┌──────────────────────┬─────────────┴────────┬──────────────────────┐
+         ▼                      ▼                      ▼                      ▼
+   a. Codex CLI        b. Antigravity CLI        c. OpenRouter           d. 自訂 API
+codex exec $imagegen   agy -p（無頭模式）      OAuth PKCE 取得金鑰     OpenAI Images / Gemini /
+（雙向轉發）            內建生圖工具            /api/v1/images          OpenRouter 相容 / Chat
 ```
 
 ## 設計原則
 
 1. **盡可能好設定**：裝好就能用。agent 一鍵註冊、codex 自動偵測、OpenRouter 用瀏覽器登入、模型能力自動帶給 agent，不必手動改設定檔或設定環境變數。
 2. **盡可能不在電腦裡留下 API key**：
-   - **Codex 模式**完全不需要金鑰，登入由 Codex 自己管理。
+   - **Codex 模式**與 **Antigravity 模式**完全不需要金鑰，登入由 Codex / agy 自己管理。
    - **OpenRouter 模式**建議用「使用 OpenRouter 登入」，自動取得一把專屬金鑰，不必複製貼上；不想用 OAuth 也可以手動貼上 API key。
    - **自訂 API** 就填你自己的 API key。
    - 不論哪種方式，金鑰都只以 Windows DPAPI 加密存在本機一處；agent 和 Claude 的設定檔裡只有 MCP 網址，沒有金鑰。解除安裝時會一併清除。
@@ -30,9 +30,11 @@ Claude Desktop ──stdio──▶ bridge.js ──HTTP──▶ Image Summon�
 | 隨系統啟動、常駐系統匣 | 安裝時寫入 `HKCU\…\Run\ImageSummon --hidden`；單一實例；關閉視窗只會隱藏 |
 | agent 連線取得成果 | 本機 MCP 伺服器（Streamable HTTP，綁定 127.0.0.1，檢查 Host/Origin 防 DNS rebinding）；Claude Desktop 經內建 stdio 橋接器連線 |
 | a. Codex | 以 stdin 把提示詞送進 `codex exec --json --sandbox read-only --ephemeral`，從 `~/.codex/generated_images/<thread>` 取回圖片 |
-| b. OpenRouter | OAuth PKCE 登入（回呼到本機伺服器），金鑰以 Windows DPAPI 加密；模型清單來自 `GET /api/v1/images/models` |
-| c. 自訂 | 自訂供應商名稱、API 格式、Base URL、API Key、模型，以及可用的解析度/比例/品質 |
-| 三選一 | 設定頁的模式卡或系統匣「生成方式」選單，同一時間只有一種生效 |
+| b. Antigravity | 以 `agy -p <提示詞> --output-format stream-json --add-dir <暫存資料夾>`（[無頭模式](https://antigravity.google/docs/cli/headless)）呼叫 Antigravity 內建生圖工具；stdin 立即關閉，圖片從暫存資料夾、輸出中提到的路徑或 `~/.gemini/antigravity-cli/brain/<conversation_id>` 取回。不加 `--dangerously-skip-permissions` |
+| c. OpenRouter | OAuth PKCE 登入（回呼到本機伺服器），金鑰以 Windows DPAPI 加密；模型清單來自 `GET /api/v1/images/models` |
+| d. 自訂 | 自訂供應商名稱、API 格式、Base URL、API Key、模型，以及可用的解析度/比例/品質 |
+| 四選一 | 設定頁的模式卡或系統匣「生成方式」選單決定預設，同一時間只有一種是預設 |
+| agent 指定服務 | agent 可用 `list_image_generators` 查詢所有服務與模型，用 `generate_image_with_service` 在單次請求中指定；和預設不同時會跳出對話框由使用者允許，預設不會被改動。可在「一般設定」改成一律拒絕 |
 | MCP 協議 | 以 MCP TypeScript SDK v2（`@modelcontextprotocol/server` / `node`）實作。2026-07-28 client（每個請求帶 `_meta` envelope、無工作階段）走 `createMcpHandler`；2025-11-25 以前的 client 依 `isLegacyRequest` 分流到原本的有狀態工作階段（`Mcp-Session-Id`），兩種都能收到 `list_changed` |
 | Skills via MCP | 實作 MCP Skills 擴充（SEP-2640，`io.modelcontextprotocol/skills`）：只發佈一個 `image-summon` 技能，使用者的知識庫（風格指南、Logo…）是它底下可查閱的細項 |
 | 原生去背 | Codex 模式支援 `background: transparent`：要求 Codex 內建的 image_gen 直接輸出帶 alpha 通道的 PNG（不需 API key、不做綠幕去背），並檢查結果是否真的有透明像素，沒有時在結果中附上警告。透明圖的預覽改用 PNG |
@@ -46,6 +48,12 @@ Claude Desktop ──stdio──▶ bridge.js ──HTTP──▶ Image Summon�
   長時間生成會每 5 秒送出 `notifications/progress`，支援 `resetTimeoutOnProgress` 的 client 不會逾時。
 - **`get_image_job`**：查詢 / 等待非同步工作。
 - **`get_generator_info`**：以文字說明目前模式、模型與可用參數（也提供為 resource `image-summon://generator/spec`）。
+- **`list_image_generators`**：列出所有生成服務（`codex`、`agy`、`openrouter`、`custom`）：哪一個是預設、是否就緒、模型清單與各模型可用的參數。指定 `service: "openrouter"` 會附上每個 OpenRouter 模型的參數。
+- **`generate_image_with_service`**：和 `generate_image` 一樣，但由 agent 指定這一次要用的 `service`（OpenRouter 另可指定 `model`）。
+  - 和使用者的預設不同時，Image Summon 會跳出對話框（「允許這一次」/「拒絕」），使用者允許後才開始生成；拒絕、逾時（預設 120 秒）或設定為「一律拒絕」時，請求會失敗並告訴 agent 原因。
+  - 只作用在這一次請求，**不會切換預設**；預設只能由使用者在設定頁或系統匣變更。
+  - 參數依所選服務/模型在伺服器端檢查（`generate_image` 的 schema 仍只描述預設生成器）。
+  - Codex 與 Antigravity 的圖片模型由它們自己決定，因此只有 OpenRouter 可以逐次指定模型；自訂 API 使用設定頁填的模型。
 
 ## Agent 看到的 Skill（MCP Skills 擴充）
 
@@ -90,7 +98,7 @@ npm start            # 編譯並以開發模式執行
 npm run dist         # 產生 release\Image Summon Setup <版本>.exe
 ```
 
-- `src/main/`：主程序（`main.ts` 系統匣/視窗/IPC、`server.ts` HTTP + MCP 工作階段、`mcp.ts` 工具/資源、`skills.ts` MCP Skills 擴充、`knowledge.ts` 知識庫、`png.ts` 透明度檢查、`spec.ts` 動態規格、`jobs.ts` 工作佇列、`providers/` 三種生成方式、`oauth.ts`、`integrations.ts`）
+- `src/main/`：主程序（`approvals.ts` agent 指定服務的使用者允許、`main.ts` 系統匣/視窗/IPC、`server.ts` HTTP + MCP 工作階段、`mcp.ts` 工具/資源、`skills.ts` MCP Skills 擴充、`knowledge.ts` 知識庫、`png.ts` 透明度檢查、`spec.ts` 動態規格、`jobs.ts` 工作佇列、`providers/` 四種生成方式（`cli.ts` 為 codex / agy 共用的 CLI 工具函式）、`oauth.ts`、`integrations.ts`）
 - `renderer/`：設定頁（純 HTML/CSS/JS，contextIsolation + sandbox）
 - `bridge/bridge.js`：零相依的 stdio ↔ Streamable HTTP 橋接器（2025 工作階段與 2026-07-28 標準標頭 `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` 都會轉送）
 - `scripts/make-icons.mjs`：從 `assets/source/icon-art.png` 產生 `.ico`、各尺寸 PNG 與系統匣圖示（裁切、面積平均縮圖、抗鋸齒圓角遮罩、「生成中」橘點），無外部相依。原圖是用 Image Summon 自己（Codex 模式）生成的；換掉這張圖再執行 `npm run icons` 即可更新全部圖示。
@@ -101,6 +109,7 @@ npm run dist         # 產生 release\Image Summon Setup <版本>.exe
 ## 已知限制
 
 - 安裝檔未做程式碼簽章，第一次執行會出現 SmartScreen 提示。
+- Antigravity 模式：需先在終端機執行一次 `agy` 完成登入；圖片模型與尺寸由 Antigravity 決定；參考圖片是以檔案路徑交給 agent，屬於實驗性功能。舊版 agy（1.1.1 以前）在非終端機環境可能不輸出 stdout，因此結果以磁碟上的檔案為準。
 - Codex 模式的尺寸/比例由 Codex 決定（agent 可以在提示詞中描述構圖）；一次生成大約 1–3 分鐘。
 - Codex 原生去背依賴 Codex CLI 內建 image_gen 的透明輸出（請用新版 Codex CLI）；若提示詞描述了背景/場景，仍可能回傳不透明的圖，此時結果會附上警告。
 - 解除安裝不會自動移除 Claude Desktop / Claude Code 的註冊，請先在設定頁按「移除」。

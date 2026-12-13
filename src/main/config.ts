@@ -3,7 +3,10 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-export type Mode = 'codex' | 'openrouter' | 'custom';
+export type Mode = 'codex' | 'agy' | 'openrouter' | 'custom';
+export const MODES: Mode[] = ['codex', 'agy', 'openrouter', 'custom'];
+/** What to do when an agent asks for a generator other than the user's default (one request only). */
+export type ServiceOverridePolicy = 'ask' | 'deny';
 export type CustomFormat = 'openai-images' | 'openrouter-images' | 'gemini' | 'openai-chat';
 
 export interface GenDefaults {
@@ -21,12 +24,24 @@ export interface Settings {
     includePreview: boolean;
     previewMaxEdge: number;
     maxConcurrent: number;
+    /** Agent-requested generator for a single request: ask the user every time, or always refuse. */
+    serviceOverride: ServiceOverridePolicy;
+    /** Seconds to wait for the user to answer an approval dialog before refusing. */
+    approvalTimeoutSec: number;
   };
   codex: {
     path: string; // empty = auto-detect
     model: string; // empty = codex default
     timeoutSec: number;
     extraArgs: string;
+  };
+  /** Google Antigravity CLI (`agy`) in headless print mode. */
+  agy: {
+    path: string; // empty = auto-detect
+    model: string; // agent model slug (--model); empty = agy default. The image model itself is fixed by Antigravity.
+    timeoutSec: number;
+    extraArgs: string;
+    sandbox: boolean; // pass --sandbox (terminal sandbox)
   };
   openrouter: {
     keyEnc?: string;
@@ -61,8 +76,11 @@ export function defaultSettings(): Settings {
       includePreview: true,
       previewMaxEdge: 1024,
       maxConcurrent: 3,
+      serviceOverride: 'ask',
+      approvalTimeoutSec: 120,
     },
     codex: { path: '', model: '', timeoutSec: 600, extraArgs: '' },
+    agy: { path: '', model: '', timeoutSec: 600, extraArgs: '', sandbox: false },
     openrouter: {
       model: 'bytedance-seed/seedream-4.5',
       defaults: { resolution: '1K', aspect_ratio: '1:1' },

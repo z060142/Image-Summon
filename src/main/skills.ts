@@ -60,8 +60,8 @@ description: ${JSON.stringify(skillDescription(items))}
 # Image Summon
 
 Image Summon is an always-running image generator in the user's Windows tray. Every agent talks to the same
-instance through MCP. Which backend actually draws the picture (Codex CLI, OpenRouter, or a custom API) is chosen
-by the user in the tray settings — **never assume a model or parameter; check first.**
+instance through MCP. Which backend actually draws the picture (Codex CLI, Antigravity CLI, OpenRouter, or a custom
+API) is chosen by the user in the tray settings — **never assume a model or parameter; check first.**
 
 ## Workflow
 
@@ -75,6 +75,20 @@ by the user in the tray settings — **never assume a model or parameter; check 
    in the user's project, pass \`output_path\` (an absolute file path such as \`C:\\\\proj\\\\assets\\\\hero.png\`,
    or an existing folder) so a copy lands there directly — don't copy files by hand.
 4. **Iterate** by editing: pass the previous result's path in \`input_images\` and describe only the change.
+
+## Choosing another generator (only when needed)
+
+\`generate_image\` always uses the user's default generator — use it unless the user asks for a specific service or
+model, or the default clearly can't do the job (e.g. it needs a resolution only another model offers).
+
+- \`list_image_generators\` lists every service (\`codex\`, \`agy\`, \`openrouter\`, \`custom\`): which one is the
+  default, whether it is ready, its models and the parameters each accepts. Pass \`service: "openrouter"\` for every
+  OpenRouter model's parameters.
+- \`generate_image_with_service\` takes \`service\` (and \`model\` where \`model_selectable\` is true) plus the usual
+  parameters, valid for **that** service/model. If it differs from the default, the user must approve it in Image
+  Summon first, so prefer \`async: true\` and poll \`get_image_job\`. It is refused if the user declines, doesn't
+  answer in time, or has turned agent choices off — then fall back to \`generate_image\` or ask the user. It never
+  changes the user's default; don't ask the user to switch it for you.
 
 ## Writing prompts
 
@@ -95,6 +109,8 @@ Prefer one clear image per call over a collage. For UI assets ask for "centered,
 - \`quality\`: leave at the default unless the user asks for a final, high-quality render.
 - \`background: transparent\` needs \`output_format\` png or webp.
 - \`n > 1\` produces variations to choose from; cost scales with \`n\`.
+- **Antigravity mode** (\`agy\`) also has no size/aspect parameters and the image model is chosen by Antigravity;
+  describe framing in the prompt. \`background: transparent\` asks for a real alpha PNG — check the result for warnings.
 - **Codex mode** has no size/aspect parameters — describe the framing ("wide 16:9 banner") in the prompt.
   It does support \`background: transparent\` natively (real alpha PNG): describe only the isolated subject and
   leave out any backdrop, floor or scene, or the background may come back opaque. Check the result for warnings.

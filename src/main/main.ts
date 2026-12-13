@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { decryptSecret, encryptSecret, maskSecret, Mode, secretStorageMode, settings } from './config';
+import { setApprovalHandler } from './approvals';
+import { decryptSecret, encryptSecret, maskSecret, Mode, MODES, secretStorageMode, settings } from './config';
 import { thumbnailDataUrl } from './images';
 import {
   claudeCodeCommand, claudeCodeStatus, claudeDesktopStatus, desktopEntry, installClaudeCode, installClaudeDesktop,
@@ -10,6 +11,7 @@ import {
 import { currentCapabilities, jobs, publicJob } from './jobs';
 import { SERVER_NAME } from './mcp';
 import { cancelOpenRouterLogin, installOAuthRoute, startOpenRouterLogin } from './oauth';
+import { agyStatus, detectAgy } from './providers/agy';
 import { codexStatus, detectCodex } from './providers/codex';
 import { cacheAge, getCachedModels, keyInfo, refreshModels } from './providers/openrouter';
 import { HttpHost } from './server';
@@ -59,6 +61,7 @@ async function boot() {
 
   createTray();
   registerIpc();
+  setApprovalHandler(askServiceApproval);
 
   jobs.on('changed', () => { updateTray(); send('jobs:changed'); });
   jobs.on('progress', () => send('jobs:changed'));
@@ -74,7 +77,7 @@ async function boot() {
     if (s.general.autoStart !== prev.general.autoStart) applyAutoStart();
     if (s.mode !== prev.mode || s.openrouter.model !== prev.openrouter.model || JSON.stringify(s.custom) !== JSON.stringify(prev.custom)
       || JSON.stringify(s.openrouter.defaults) !== JSON.stringify(prev.openrouter.defaults) || s.openrouter.keyEnc !== prev.openrouter.keyEnc
-      || s.codex.model !== prev.codex.model) {
+      || s.codex.model !== prev.codex.model || s.agy.model !== prev.agy.model) {
       host.broadcastToolsChanged();
       skills.reload(host.mcpUrl); // refresh the built-in skill's generator reference
     } else if (s.general.port !== prev.general.port) {
@@ -140,7 +143,7 @@ function updateTray() {
     { label: '開啟輸出資料夾', click: () => { fs.mkdirSync(s.general.outputDir, { recursive: true }); shell.openPath(s.general.outputDir); } },
     {
       label: '生成方式',
-      submenu: (['codex', 'openrouter', 'custom'] as Mode[]).map((m) => ({
+      submenu: MODES.map((m: Mode) => ({
         label: MODE_LABEL[m], type: 'radio' as const, checked: s.mode === m, click: () => setMode(m),
       })),
     },
@@ -156,6 +159,47 @@ async function quit() {
   try { await host.stop(); } catch { /* ignore */ }
   tray?.destroy();
   app.exit(0);
+}
+
+// ---------------- approvals ----------------
+
+/**
+ * An agent asked for a generator other than the user's default, for one request. Ask with a native dialog
+ * (works while the settings window is hidden). Only an explicit "允許這一次" approves; closing the dialog,
+ * the timeout (signal) or Esc all refuse. The saved default is never touched here.
+ */
+async function askServiceApproval(req: import('./approvals').ApprovalRequest): Promise<boolean> {
+  if (Notification.isSupported()) {
+    const n = new Notification({
+      title: 'Image Summon：agent 想使用其他生成服務',
+      body: `${req.client ?? '一個 agent'} 想用「${req.serviceLabel}」生成一張圖片，請在對話框中確認。`,
+      icon: asset('icon.png'),
+    });
+    n.show();
+  }
+  const prompt = req.prompt.length > 300 ? req.prompt.slice(0, 300) + '…' : req.prompt;
+  const parent = win && !win.isDestroyed() && win.isVisible() ? win : undefined;
+  const opts: Electron.MessageBoxOptions = {
+    type: 'question',
+    title: 'Image Summon',
+    message: `允許 agent 這次改用「${req.serviceLabel}」生成嗎？`,
+    detail: [
+      `要求者：${req.client ?? '未知的 agent'}`,
+      `服務 / 模型：${req.serviceLabel} · ${req.model}`,
+      `你的預設：${req.defaultLabel}（不會被更改）`,
+      '',
+      `提示詞：${prompt}`,
+      '',
+      '只會用於這一次請求；可能會消耗該服務的額度或費用。',
+    ].join('\n'),
+    buttons: ['允許這一次', '拒絕'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    signal: req.signal,
+  };
+  const r = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
+  return !req.signal.aborted && r.response === 0;
 }
 
 // ---------------- settings window ----------------
@@ -201,7 +245,7 @@ function devCapture(w: BrowserWindow, dir: string) {
     fs.mkdirSync(dir, { recursive: true });
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     await wait(2500);
-    for (const mode of ['codex', 'openrouter', 'custom']) {
+    for (const mode of MODES) {
       // render the panel locally without persisting the mode
       await w.webContents.executeJavaScript(`document.querySelector('.nav[data-page=gen]').click(); S.mode='${mode}'; renderMode();`);
       await wait(3000);
@@ -268,6 +312,9 @@ function registerIpc() {
       p.custom = { ...p.custom, keyEnc: encryptSecret(p.custom.apiKey.trim()) };
     }
     if (p.custom) delete p.custom.apiKey;
+    if (p.general?.serviceOverride !== undefined && !['ask', 'deny'].includes(p.general.serviceOverride)) {
+      throw new Error('不明的 agent 指定服務設定');
+    }
     if (p.general?.port !== undefined) {
       const port = Number(p.general.port);
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('連接埠必須介於 1024-65535');
@@ -295,6 +342,8 @@ function registerIpc() {
 
   h('codex:status', () => codexStatus());
   h('codex:detect', () => detectCodex());
+  h('agy:status', () => agyStatus());
+  h('agy:detect', () => detectAgy());
 
   h('integrations:status', async () => ({
     desktop: claudeDesktopStatus(host.mcpUrl),
