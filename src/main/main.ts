@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { decryptSecret, encryptSecret, maskSecret, Mode, MODES, secretStorageMode, settings } from './config';
 import { thumbnailDataUrl } from './images';
 import {
@@ -251,6 +252,9 @@ function registerIpc() {
     url: host.mcpUrl,
     serverError,
     packaged: app.isPackaged,
+    // assets/ ships as extraResources (outside app.asar: Windows toasts and the tray need real files), and
+    // electron-builder then leaves it out of the asar, so the renderer can't use a relative ../assets path.
+    iconUrl: pathToFileURL(asset('icon.png')).href,
     secretStorage: secretStorageMode(),
     claudeCodeCommand: claudeCodeCommand(host.mcpUrl),
     desktopJson: JSON.stringify({ mcpServers: { [SERVER_NAME]: desktopEntry(host.mcpUrl) } }, null, 2),

@@ -382,6 +382,7 @@ $('#test-run').onclick = (e) => guard(e.target, async () => {
 // ---------------- integrations ----------------
 async function loadInfo() {
   info = await api('app:info');
+  if (info.iconUrl) $('#brand-icon').src = info.iconUrl;
   $('#version').textContent = 'v' + info.version + (info.packaged ? '' : ' · dev');
   $('#mcp-url').textContent = info.url;
   $('#cc-cmd').textContent = info.claudeCodeCommand;
