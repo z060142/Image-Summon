@@ -686,8 +686,7 @@ function renderGeneral() {
   $('#g-auto').checked = g.autoStart;
   $('#g-auto').disabled = !info.packaged;
   $('#g-incprev').checked = g.includePreview;
-  $('#g-override').value = g.serviceOverride || 'ask';
-  $('#g-approve-timeout').value = g.approvalTimeoutSec || 120;
+  $('#g-override').value = g.serviceOverride === 'deny' ? 'deny' : 'allow';
 }
 $('#g-out-browse').onclick = () => guard(null, async () => { const p = await api('dialog:pickDir'); if (p) $('#g-out').value = p; });
 $('#g-save').onclick = (e) => guard(e.target, async () => {
@@ -695,7 +694,7 @@ $('#g-save').onclick = (e) => guard(e.target, async () => {
   S = await api('settings:save', { general: {
     outputDir: $('#g-out').value.trim(), port: Number($('#g-port').value), maxConcurrent: Math.max(1, Number($('#g-conc').value) || 1),
     previewMaxEdge: Math.max(256, Number($('#g-prev').value) || 1024), autoStart: $('#g-auto').checked, includePreview: $('#g-incprev').checked,
-    serviceOverride: $('#g-override').value, approvalTimeoutSec: Math.min(600, Math.max(10, Number($('#g-approve-timeout').value) || 120)),
+    serviceOverride: $('#g-override').value,
   } });
   await loadInfo();
   toast(S.general.port !== oldPort ? '已儲存；連接埠已變更，請重新註冊 Claude Code / Desktop' : '已儲存');

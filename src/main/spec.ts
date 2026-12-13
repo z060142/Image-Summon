@@ -190,7 +190,7 @@ export const JOB_OUTPUT_SCHEMA = {
     status: { type: 'string', enum: ['queued', 'running', 'done', 'error', 'cancelled'] },
     mode: { type: 'string' },
     model: { type: 'string' },
-    requested_service: { type: 'boolean', description: 'True when an agent chose this generator for the request (user-approved)' },
+    requested_service: { type: 'boolean', description: 'True when an agent chose this generator for the request (with the user\'s permission)' },
     images: {
       type: 'array',
       items: {
@@ -247,6 +247,6 @@ export function describeSpec(c: Capabilities, serverUrl: string): string {
     if (c.seed) lines.push('- seed: integer');
   }
   lines.push('', 'The tool schema changes when the user switches generator in the tray settings; a notifications/tools/list_changed is sent. Results are saved as files and returned with a preview.');
-  lines.push('', 'Other generators can be listed with list_image_generators and used for a single request with generate_image_with_service (the user must approve it in Image Summon; the default never changes).');
+  lines.push('', 'Other generators can be listed with list_image_generators and used for a single request with generate_image_with_service (only when the user told you to or agreed when asked; the default never changes).');
   return lines.join('\n');
 }

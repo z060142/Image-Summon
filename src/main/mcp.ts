@@ -65,7 +65,7 @@ const GENERATE_WITH_SERVICE_SCHEMA = {
     n: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of images (capped at the model\'s max_n).' },
     seed: { type: 'integer', description: 'Seed, where supported.' },
     output_path: { type: 'string', description: 'Optional absolute file or directory path for a copy of the result.' },
-    async: { type: 'boolean', description: 'Return a job_id immediately (recommended: the user must approve first), then call get_image_job.' },
+    async: { type: 'boolean', description: 'Return a job_id immediately, then call get_image_job.' },
   },
   required: ['service', 'prompt'],
   additionalProperties: false,
@@ -99,8 +99,9 @@ export function createMcpServer(ctx: McpContext): ImageSummonServer {
         'it saves files locally and returns their absolute paths plus a preview. The accepted parameters (resolution such as 1K/2K/4K, ' +
         'aspect_ratio, quality, n, input_images) depend on the generator the user selected — read the generate_image schema or call ' +
         `get_generator_info. Currently: ${MODE_LABEL[caps0.mode]} / ${caps0.model}. Pass output_path to drop a copy into the user's project. ` +
-        'list_image_generators shows every generator and model; generate_image_with_service uses another one for a single request after ' +
-        'the user approves it in Image Summon (the user\'s default never changes, so prefer generate_image unless asked otherwise). ' +
+        'list_image_generators shows every generator and model. generate_image_with_service uses another one for a single request, ' +
+        'but choosing a service is a permissioned action: use it only when the user told you to, or after asking the user in this ' +
+        'conversation and getting a yes. Otherwise use generate_image (the user\'s default, which never changes). ' +
         `This server also publishes skills (skills/list): read skill://${SERVER_NAME}/SKILL.md for a prompting and workflow guide.`,
     },
   );
@@ -136,7 +137,7 @@ export function createMcpServer(ctx: McpContext): ImageSummonServer {
         return [head, models, g.note ? `  ${g.note}` : ''].filter(Boolean).join('\n');
       });
       const text = 'Image generators (★ = default model). generate_image always uses the default service; ' +
-        'generate_image_with_service uses another one for one request after the user approves it in Image Summon.\n' + lines.join('\n');
+        'generate_image_with_service uses another one for one request, only when the user told you to or agreed when you asked.\n' + lines.join('\n');
       return { content: [{ type: 'text', text }], structuredContent: { generators: list } as any };
     },
   );
@@ -145,10 +146,13 @@ export function createMcpServer(ctx: McpContext): ImageSummonServer {
     'generate_image_with_service',
     {
       title: 'Generate image with a chosen service',
-      description: 'Like generate_image, but with a generator/model you choose for this one request (see list_image_generators). ' +
-        'If it differs from the user\'s default, the user is asked to approve it in Image Summon first; the request is refused if ' +
-        'they decline, don\'t answer in time, or have turned agent choices off. It never changes the user\'s default. ' +
-        'Only use it when the user asked for a specific service/model or the default clearly can\'t do the job; prefer async: true.',
+      description: 'Like generate_image, but with a generator/model chosen for this one request (see list_image_generators). ' +
+        'PERMISSION REQUIRED: using a service or model other than the user\'s default needs the user\'s permission, and Image Summon ' +
+        'does not ask for you. Call this only when (a) the user explicitly told you to use that service/model, or (b) you asked the ' +
+        'user in this conversation and they said yes. Never choose another service on your own initiative without asking first: ' +
+        'if you think another one would suit the job better, ask the user (say which service/model and why, and that it may use ' +
+        'that service\'s quota or cost money), and otherwise use generate_image. The permission covers that request only, not later ones ' +
+        'unless the user says so. It never changes the user\'s default; the request is refused if the user turned agent choices off.',
       inputSchema: fromJsonSchema<Record<string, any>>(GENERATE_WITH_SERVICE_SCHEMA as any),
       outputSchema: fromJsonSchema<Record<string, any>>(JOB_OUTPUT_SCHEMA as any),
       annotations: { title: 'Generate image with a chosen service', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -234,9 +238,7 @@ async function runGenerate(mcp: McpServer, args: Record<string, any>, rctx: Serv
     return errorResult(e?.message ?? String(e));
   }
   if (args.async === true) {
-    const text = job.override
-      ? `已送出，使用者在 Image Summon 中允許後才會開始生成（job_id: ${job.id}）。請呼叫 get_image_job 取得結果。`
-      : `已開始生成（job_id: ${job.id}）。請呼叫 get_image_job 取得結果。`;
+    const text = `已開始生成（job_id: ${job.id}）。請呼叫 get_image_job 取得結果。`;
     return {
       content: [{ type: 'text', text }],
       structuredContent: publicJob(job) as any,

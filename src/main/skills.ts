@@ -85,10 +85,15 @@ model, or the default clearly can't do the job (e.g. it needs a resolution only 
   default, whether it is ready, its models and the parameters each accepts. Pass \`service: "openrouter"\` for every
   OpenRouter model's parameters.
 - \`generate_image_with_service\` takes \`service\` (and \`model\` where \`model_selectable\` is true) plus the usual
-  parameters, valid for **that** service/model. If it differs from the default, the user must approve it in Image
-  Summon first, so prefer \`async: true\` and poll \`get_image_job\`. It is refused if the user declines, doesn't
-  answer in time, or has turned agent choices off — then fall back to \`generate_image\` or ask the user. It never
-  changes the user's default; don't ask the user to switch it for you.
+  parameters, valid for **that** service/model. It never changes the user's default; don't ask the user to switch it
+  for you.
+
+**Choosing a service needs the user's permission.** Image Summon does not ask the user for you, so you must:
+- use \`generate_image_with_service\` only when the user told you to use that service/model, or
+- ask the user in your conversation first (which service/model, why, and that it may use that service's quota or
+  cost money) and use it only after they say yes.
+Never switch services on your own initiative. A yes covers that request only unless the user says otherwise. If
+the user turned agent choices off in Image Summon the call is refused; then use \`generate_image\`.
 
 ## Writing prompts
 

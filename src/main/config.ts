@@ -5,8 +5,12 @@ import * as path from 'node:path';
 
 export type Mode = 'codex' | 'agy' | 'openrouter' | 'custom';
 export const MODES: Mode[] = ['codex', 'agy', 'openrouter', 'custom'];
-/** What to do when an agent asks for a generator other than the user's default (one request only). */
-export type ServiceOverridePolicy = 'ask' | 'deny';
+/**
+ * Whether an agent may name a generator other than the user's default for one request. The agent is told (in the
+ * tool description) that this is a permissioned action: only when the user tells it to, or after asking the user
+ * in its own conversation. Image Summon itself never pops up a dialog for it. 'deny' refuses all such requests.
+ */
+export type ServiceOverridePolicy = 'allow' | 'deny';
 export type CustomFormat = 'openai-images' | 'openrouter-images' | 'gemini' | 'openai-chat';
 
 export interface GenDefaults {
@@ -24,10 +28,8 @@ export interface Settings {
     includePreview: boolean;
     previewMaxEdge: number;
     maxConcurrent: number;
-    /** Agent-requested generator for a single request: ask the user every time, or always refuse. */
+    /** Agent-requested generator for a single request: allow (agent must have the user's say-so) or always refuse. */
     serviceOverride: ServiceOverridePolicy;
-    /** Seconds to wait for the user to answer an approval dialog before refusing. */
-    approvalTimeoutSec: number;
   };
   codex: {
     path: string; // empty = auto-detect
@@ -76,8 +78,7 @@ export function defaultSettings(): Settings {
       includePreview: true,
       previewMaxEdge: 1024,
       maxConcurrent: 3,
-      serviceOverride: 'ask',
-      approvalTimeoutSec: 120,
+      serviceOverride: 'allow',
     },
     codex: { path: '', model: '', timeoutSec: 600, extraArgs: '' },
     agy: { path: '', model: '', timeoutSec: 600, extraArgs: '', sandbox: false },
@@ -116,6 +117,15 @@ function deepMerge<T>(base: T, over: any): T {
   return out;
 }
 
+/** Bring settings written by older versions up to date. */
+function migrate(s: Settings): Settings {
+  const g = s.general as any;
+  // 1.2.0 test builds asked with a dialog ('ask' + approvalTimeoutSec); the agent now asks in its own conversation.
+  if (g.serviceOverride !== 'allow' && g.serviceOverride !== 'deny') g.serviceOverride = 'allow';
+  delete g.approvalTimeoutSec;
+  return s;
+}
+
 class SettingsStore extends EventEmitter {
   private data!: Settings;
   private file = '';
@@ -128,7 +138,7 @@ class SettingsStore extends EventEmitter {
     } catch {
       /* first run */
     }
-    this.data = deepMerge(defaultSettings(), stored);
+    this.data = migrate(deepMerge(defaultSettings(), stored));
     return this.data;
   }
 

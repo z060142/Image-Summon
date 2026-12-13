@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { requestApproval } from './approvals';
 import { decryptSecret, Mode, MODES, settings } from './config';
 import { loadInputImage, SavedImage, saveImages } from './images';
 import { AgyProvider, detectAgy } from './providers/agy';
@@ -203,8 +202,9 @@ class JobManager extends EventEmitter {
   }
 
   /**
-   * Queue a generation. With `target`, the agent asked for a specific generator for this one request: when it
-   * differs from the user's default, the job first waits for the user's approval (or is refused by policy).
+   * Queue a generation. With `target`, the agent asked for a specific generator for this one request. The agent is
+   * responsible for having the user's say-so (see the tool description); here it is only refused when the user
+   * turned agent choices off. The user's default is never changed.
    */
   submit(rawArgs: any, client?: string, target?: ServiceTarget): Job {
     const s = settings.get();
@@ -225,7 +225,7 @@ class JobManager extends EventEmitter {
       model: caps.model,
       params: { resolution: a.resolution, aspect_ratio: a.aspectRatio, quality: a.quality, background: a.background, n: a.n, inputs: a.inputs.length },
       client,
-      progress: resolved.override ? '等待使用者允許' : '排隊中',
+      progress: '排隊中',
       images: [],
       ...(resolved.override ? { override: { service: caps.mode, ...(resolved.model ? { model: resolved.model } : {}) } } : {}),
       controller,
@@ -242,7 +242,6 @@ class JobManager extends EventEmitter {
     const s = settings.get();
     let acquired = false;
     try {
-      if (job.override) await this.approve(job);
       await this.acquire(s.general.maxConcurrent);
       acquired = true;
       if (job.controller.signal.aborted) throw new ProviderError('已取消');
@@ -286,33 +285,6 @@ class JobManager extends EventEmitter {
       this.emit('finished', job);
     }
     return job;
-  }
-
-  /** Wait for the user to allow an agent-chosen generator for this one job. Throws when not allowed. */
-  private async approve(job: Job) {
-    const s = settings.get();
-    const o = job.override!;
-    const label = MODE_LABEL[o.service];
-    job.progress = '等待使用者在 Image Summon 中允許';
-    this.emit('progress', job);
-    this.emit('changed');
-    const outcome = await requestApproval({
-      jobId: job.id,
-      client: job.client,
-      service: o.service,
-      serviceLabel: label,
-      model: job.model,
-      defaultLabel: `${MODE_LABEL[s.mode]} · ${currentCapabilities().model}`,
-      prompt: job.prompt,
-    }, { signal: job.controller.signal, timeoutMs: Math.max(10, s.general.approvalTimeoutSec) * 1000 });
-    if (outcome === 'approved') { job.progress = '已獲允許，排隊中'; this.emit('progress', job); return; }
-    const why: Record<string, string> = {
-      denied: '使用者拒絕了這次指定生成服務的請求',
-      timeout: `使用者沒有在 ${s.general.approvalTimeoutSec} 秒內回應，已視為拒絕`,
-      cancelled: '已取消',
-      unavailable: '目前無法向使用者詢問（Image Summon 介面尚未就緒）',
-    };
-    throw new ProviderError(`${why[outcome]}（${label} · ${job.model}）。可改用 generate_image 以使用者的預設生成器生成。`);
   }
 
   private acquire(max: number): Promise<void> {

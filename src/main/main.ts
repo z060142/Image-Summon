@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { setApprovalHandler } from './approvals';
 import { decryptSecret, encryptSecret, maskSecret, Mode, MODES, secretStorageMode, settings } from './config';
 import { thumbnailDataUrl } from './images';
 import {
@@ -61,7 +60,6 @@ async function boot() {
 
   createTray();
   registerIpc();
-  setApprovalHandler(askServiceApproval);
 
   jobs.on('changed', () => { updateTray(); send('jobs:changed'); });
   jobs.on('progress', () => send('jobs:changed'));
@@ -159,47 +157,6 @@ async function quit() {
   try { await host.stop(); } catch { /* ignore */ }
   tray?.destroy();
   app.exit(0);
-}
-
-// ---------------- approvals ----------------
-
-/**
- * An agent asked for a generator other than the user's default, for one request. Ask with a native dialog
- * (works while the settings window is hidden). Only an explicit "允許這一次" approves; closing the dialog,
- * the timeout (signal) or Esc all refuse. The saved default is never touched here.
- */
-async function askServiceApproval(req: import('./approvals').ApprovalRequest): Promise<boolean> {
-  if (Notification.isSupported()) {
-    const n = new Notification({
-      title: 'Image Summon：agent 想使用其他生成服務',
-      body: `${req.client ?? '一個 agent'} 想用「${req.serviceLabel}」生成一張圖片，請在對話框中確認。`,
-      icon: asset('icon.png'),
-    });
-    n.show();
-  }
-  const prompt = req.prompt.length > 300 ? req.prompt.slice(0, 300) + '…' : req.prompt;
-  const parent = win && !win.isDestroyed() && win.isVisible() ? win : undefined;
-  const opts: Electron.MessageBoxOptions = {
-    type: 'question',
-    title: 'Image Summon',
-    message: `允許 agent 這次改用「${req.serviceLabel}」生成嗎？`,
-    detail: [
-      `要求者：${req.client ?? '未知的 agent'}`,
-      `服務 / 模型：${req.serviceLabel} · ${req.model}`,
-      `你的預設：${req.defaultLabel}（不會被更改）`,
-      '',
-      `提示詞：${prompt}`,
-      '',
-      '只會用於這一次請求；可能會消耗該服務的額度或費用。',
-    ].join('\n'),
-    buttons: ['允許這一次', '拒絕'],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
-    signal: req.signal,
-  };
-  const r = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
-  return !req.signal.aborted && r.response === 0;
 }
 
 // ---------------- settings window ----------------
@@ -312,7 +269,7 @@ function registerIpc() {
       p.custom = { ...p.custom, keyEnc: encryptSecret(p.custom.apiKey.trim()) };
     }
     if (p.custom) delete p.custom.apiKey;
-    if (p.general?.serviceOverride !== undefined && !['ask', 'deny'].includes(p.general.serviceOverride)) {
+    if (p.general?.serviceOverride !== undefined && !['allow', 'deny'].includes(p.general.serviceOverride)) {
       throw new Error('不明的 agent 指定服務設定');
     }
     if (p.general?.port !== undefined) {
